@@ -1,21 +1,111 @@
-import { Injectable } from '@angular/core';
-export interface Product { id:number; name:string; code:string; category:string; material:string; price:number; description:string; colors:string[]; image:string; }
-export interface Stock { id:number; productId:number; location:string; color:string; lot:string; roll:string; quantity:number; }
-@Injectable({providedIn:'root'})
+import { Injectable, inject } from '@angular/core';
+import { HttpClient } from '@angular/common/http';
+import { forkJoin, Observable, tap } from 'rxjs';
+
+export interface Product {
+  id: number; name: string; code: string; category: string; material: string;
+  price: number; description: string; colors: string[]; image: string;
+}
+export interface Stock {
+  id: number; productId: number; location: string; color: string;
+  lot: string; roll: string; quantity: number;
+}
+
+const API = 'https://4tvmgwb2fd.execute-api.us-east-1.amazonaws.com';
+const imageFor = (category: string) => {
+  const c = (category || '').toLowerCase();
+  if (c.includes('lino')) return 'images/lino.svg';
+  if (c.includes('algod')) return 'images/algodon.svg';
+  if (c.includes('poli')) return 'images/saten.svg';
+  return 'images/gabardina.svg';
+};
+
+@Injectable({ providedIn: 'root' })
 export class Data {
- categories=['Algodón','Lino','Poliéster','Mezclas'];
- locations=['Tienda Lima','Tienda Gamarra','Almacén central'];
- products:Product[]=[
- {id:1,name:'Lino natural',code:'LIN-001',category:'Lino',material:'100% lino',price:38,description:'Textura fresca y ligera, ideal para prendas y decoración.',colors:['Arena','Blanco'],image:'images/lino.svg'},
- {id:2,name:'Algodón premium',code:'ALG-002',category:'Algodón',material:'100% algodón',price:26,description:'Suave al tacto, transpirable y versátil.',colors:['Blanco','Azul'],image:'images/algodon.svg'},
- {id:3,name:'Satén azul noche',code:'POL-003',category:'Poliéster',material:'Poliéster',price:32,description:'Acabado brillante y caída fluida para ocasiones especiales.',colors:['Azul','Marrón'],image:'images/saten.svg'},
- {id:4,name:'Gabardina tierra',code:'MEZ-004',category:'Mezclas',material:'Algodón y poliéster',price:29,description:'Tejido resistente para confección de uso diario.',colors:['Marrón','Arena'],image:'images/gabardina.svg'},
- {id:5,name:'Popelina blanca',code:'ALG-005',category:'Algodón',material:'Algodón',price:19,description:'Tejido ligero de superficie uniforme.',colors:['Blanco'],image:'images/popelina.svg'},
- {id:6,name:'Lino terracota',code:'LIN-006',category:'Lino',material:'Lino',price:42,description:'Tono cálido y textura artesanal.',colors:['Terracota','Arena'],image:'images/terracota.svg'}];
- stock:Stock[]=this.products.flatMap(p=>this.locations.flatMap((location,i)=>p.colors.map((color,j)=>({id:p.id*100+i*10+j,productId:p.id,location,color,lot:`L-${p.id}${i}`,roll:`R-${j+1}`,quantity:p.id===5?2:12+p.id*3+i*8+j*4}))));
- total(id:number){return this.stock.filter(s=>s.productId===id).reduce((a,s)=>a+s.quantity,0);}
- byLocation(location:string){return this.stock.filter(s=>s.location===location).reduce((a,s)=>a+s.quantity,0);}
- save(p:Product){if(p.id){this.products=this.products.map(x=>x.id===p.id?{...p}:x);}else{this.products=[...this.products,{...p,id:Math.max(0,...this.products.map(x=>x.id))+1}];}}
- remove(id:number){this.products=this.products.filter(p=>p.id!==id);this.stock=this.stock.filter(s=>s.productId!==id);}
- saveStock(s:Stock){if(s.id)this.stock=this.stock.map(x=>x.id===s.id?{...s}:x);else this.stock=[...this.stock,{...s,id:Math.max(0,...this.stock.map(x=>x.id))+1}];}
+  private http = inject(HttpClient);
+  categories: string[] = [];
+  locations: string[] = [];
+  products: Product[] = [];
+  stock: Stock[] = [];
+  loading = true;
+  error = '';
+
+  constructor() { this.reload(); }
+
+  reload(): void {
+    this.loading = true;
+    forkJoin({
+      products: this.http.get<any[]>(`${API}/producto`),
+      categories: this.http.get<any[]>(`${API}/categorias`),
+      colors: this.http.get<any[]>(`${API}/colores`),
+      variants: this.http.get<any[]>(`${API}/variantes`),
+      locations: this.http.get<any[]>(`${API}/ubicaciones`),
+      inventory: this.http.get<any[]>(`${API}/inventario`)
+    }).subscribe({
+      next: data => {
+        this.categoryRows = data.categories;
+        this.categories = data.categories.map(x => x.nombre);
+        this.locations = data.locations.map(x => x.nombre);
+        const variantsByProduct = new Map<number, any[]>();
+        const productByVariant = new Map<number, number>();
+        for (const v of data.variants) {
+          const list = variantsByProduct.get(Number(v.id_producto)) || [];
+          list.push(v); variantsByProduct.set(Number(v.id_producto), list);
+          productByVariant.set(Number(v.id_variante), Number(v.id_producto));
+        }
+        this.products = data.products.map(p => {
+          const id = Number(p.id_producto);
+          const category = p.categoria || '';
+          const colors = [...new Set((variantsByProduct.get(id) || []).map(v => v.color).filter(Boolean))] as string[];
+          return {
+            id, name: p.nombre, code: p.codigo, category,
+            material: p.composicion || 'Material textil',
+            price: Number(p.precio_por_metro || 0),
+            description: p.descripcion || 'Consulta las características de esta tela.',
+            colors, image: p.imagen_url || imageFor(category)
+          };
+        });
+        this.stock = data.inventory.map((s, index) => ({
+          id: Number(s.id_inventario || index + 1),
+          productId: productByVariant.get(Number(s.id_variante)) || 0,
+          location: s.ubicacion || 'Sin ubicación', color: s.color || '—',
+          lot: '—', roll: s.codigo_variante || '—',
+          quantity: Number(s.stock_metros || 0)
+        })).filter(s => s.productId > 0);
+        this.loading = false; this.error = '';
+      },
+      error: err => {
+        console.error('Error cargando IPALTEX desde API:', err);
+        this.loading = false;
+        this.error = 'No se pudieron cargar los datos de AWS. Verifica API Gateway y CORS.';
+      }
+    });
+  }
+
+  total(id: number): number {
+    return this.stock.filter(s => s.productId === id).reduce((a, s) => a + s.quantity, 0);
+  }
+  byLocation(location: string): number {
+    return this.stock.filter(s => s.location === location).reduce((a, s) => a + s.quantity, 0);
+  }
+  categoryId(category: string): number {
+    // Las categorías se consultan desde RDS; este método resuelve el ID por nombre.
+    return this.categoryRows.find(c => c.nombre === category)?.id_categoria || 0;
+  }
+  private categoryRows: any[] = [];
+
+  save(p: Product): Observable<any> {
+    const payload = {
+      codigo: p.code, nombre: p.name, descripcion: p.description,
+      id_categoria: this.categoryId(p.category), composicion: p.material,
+      precio_por_metro: p.price, imagen_url: p.image.startsWith('data:') ? null : p.image
+    };
+    const request = p.id
+      ? this.http.put(`${API}/producto/${p.id}`, payload)
+      : this.http.post(`${API}/producto`, payload);
+    return request.pipe(tap(() => this.reload()));
+  }
+  remove(id: number): Observable<any> {
+    return this.http.delete(`${API}/producto/${id}`).pipe(tap(() => this.reload()));
+  }
 }
